@@ -59,18 +59,15 @@ A flight matches a query when its takeoff is at a selected airport within the
 time range, or its landing is. A flight's ID is its takeoff movement's
 `endpoint_id` in the adsbfi-proxy ledger.
 
-## Emissions models
+## Emissions model
 
-PJET offers two emissions models, both computed in the Node server and described
-in [docs/emissions-models.md](docs/emissions-models.md):
+PJET estimates emissions with the **EUROCONTROL Fast Model**: the Small Emitters
+Tool (SET 2025) fuel curve for the aircraft's ICAO type, applied to the
+airport-to-airport distance, reported as CO2 from fuel burn. Flights whose type
+has no SET curve are counted but not estimated. The calculation is described in
+[docs/emissions-models.md](docs/emissions-models.md).
 
-- **Combined Model** (the default): the EUROCONTROL SET fuel curve for the
-  aircraft's ICAO type plus a well-to-tank component, falling back to a
-  per-aircraft profile from published fuel-burn and speed figures when the type
-  has no curve.
-- **EUROCONTROL Fast Model**: the SET fuel curve alone, CO2 from fuel burn only.
-
-## Optional EUROCONTROL SET curves
+## EUROCONTROL SET curves
 
 PJET does not redistribute EUROCONTROL Small Emitters Tool workbooks or derived
 fuel-curve data. EUROCONTROL states that SET equations are subject to a specific
@@ -88,8 +85,7 @@ export PJET_EUROCONTROL_CURVES="$PWD/data/eurocontrol.csv"
 
 `data/eurocontrol.csv` is also the default local path, so the export command works
 without the environment variable when run from the repository root. Without an
-available local curve file, the Combined Model estimates every flight from its
-aircraft profile and the EUROCONTROL Fast Model is not offered.
+available local curve file, the server still runs but estimates no emissions.
 
 ## Third-party data and privacy
 

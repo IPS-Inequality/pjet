@@ -49,12 +49,10 @@ const els = {
   end: document.getElementById("endInput"),
   aircraftType: document.getElementById("aircraftTypeSelect"),
   airportType: document.getElementById("airportTypeSelect"),
-  emissionsMethodology: document.getElementById("emissionsMethodologySelect"),
   search: document.getElementById("searchButton"),
   settings: document.getElementById("settingsButton"),
   settingsModal: document.getElementById("settingsModal"),
   settingsClose: document.getElementById("settingsCloseButton"),
-  includeWtt: document.getElementById("includeWttToggle"),
   appVersion: document.getElementById("appVersion"),
   minLat: document.getElementById("minLatInput"),
   minLon: document.getElementById("minLonInput"),
@@ -112,7 +110,6 @@ const state = {
   eventRangeLastQueryMs: null,
   eventRangeSource: "",
   detailCache: new Map(),
-  includeWellToTank: true,
   resultMode: RESULT_MODE_FLIGHTS,
   sortKey: DEFAULT_SORT_KEY,
   sortDirection: DEFAULT_SORT_DIRECTION,
@@ -215,14 +212,9 @@ function formatDistanceKm(value) {
 }
 
 
-function formatFuelGph(value) {
+function formatCo2Kg(value) {
   if (!Number.isFinite(value)) return "None";
-  return `${formatSignificant(value)} gph`;
-}
-
-function formatCo2eKg(value) {
-  if (!Number.isFinite(value)) return "None";
-  return `${formatDecimal(value, 1)} kg CO2e`;
+  return `${formatDecimal(value, 1)} kg CO2`;
 }
 
 function formatFuelKg(value) {
@@ -234,11 +226,6 @@ function formatHours(value) {
   if (!Number.isFinite(value)) return "None";
   if (Math.abs(value) < 1) return `${formatSignificant(value * 60)} min`;
   return `${formatSignificant(value)} hr`;
-}
-
-function formatSpeed(value) {
-  if (!Number.isFinite(value)) return "None";
-  return `${formatDecimal(value, 0)}kt`;
 }
 
 function formatDateTime(value) {
@@ -514,9 +501,6 @@ function parseUrlState() {
     aircraftType: params.get("aircraft") || "",
     hasAirportType: params.has("airport"),
     airportType: params.get("airport") || "",
-    hasEmissionsMethodology: params.has("emissions"),
-    emissionsMethodology: params.get("emissions") || "",
-    includeWellToTank: params.has("wtt") ? params.get("wtt") !== "0" : null,
     mode,
     page: parsePageParam(params.get("page")),
     detailEventId: params.get("detail") || null,
@@ -553,16 +537,6 @@ function applyInitialUrlState() {
   if (initialUrlState.hasAirportType && selectOptionExists(els.airportType, initialUrlState.airportType)) {
     els.airportType.value = initialUrlState.airportType;
   }
-  if (
-    initialUrlState.hasEmissionsMethodology &&
-    selectOptionExists(els.emissionsMethodology, initialUrlState.emissionsMethodology)
-  ) {
-    els.emissionsMethodology.value = initialUrlState.emissionsMethodology;
-  }
-  if (initialUrlState.includeWellToTank !== null) {
-    state.includeWellToTank = initialUrlState.includeWellToTank;
-    els.includeWtt.checked = initialUrlState.includeWellToTank;
-  }
   state.resultMode = initialUrlState.mode;
   if (initialUrlState.sort) {
     state.sortKey = initialUrlState.sort.key;
@@ -592,8 +566,6 @@ function buildUrlStateParams() {
   params.set("end", dateTimeInputToUrlValue(els.end.value));
   params.set("aircraft", els.aircraftType.value || "");
   params.set("airport", els.airportType.value || "");
-  params.set("emissions", els.emissionsMethodology.value || "");
-  params.set("wtt", state.includeWellToTank ? "1" : "0");
   params.set("mode", state.resultMode);
   const page = Number.isInteger(state.pendingUrlPage) ? state.pendingUrlPage : state.page;
   params.set("page", String(page + 1));
@@ -1078,35 +1050,8 @@ function eventAirportLabel(event, prefix) {
   return code || name || "Unknown";
 }
 
-function profileSourceLabel(value) {
-  if (value === "model_match") return "Matched aircraft model";
-  if (value === "business_jet_fallback") return "Fallback profile";
-  return "Unsupported";
-}
-
-function sourceHtml(source) {
-  if (!source) return "None";
-  const label = escapeHtml(source.label || "Source");
-  const sourceLabel = source.url
-    ? `<a href="${escapeHtml(source.url)}" target="_blank" rel="noreferrer">${label}</a>`
-    : label;
-  return source.notes
-    ? `${sourceLabel}<span class="detail-source-note">${escapeHtml(source.notes)}</span>`
-    : sourceLabel;
-}
-
-function emissionsMethodologyLabel(emissions) {
-  if (!emissions) return "None";
-  if (emissions.label) return emissions.label;
-  return emissions.methodology || "Unknown";
-}
-
-function isCombinedMethodology(methodology = currentResultEmissionsMethodology()) {
-  return methodology === "combined";
-}
-
-function isEurocontrolFastMethodology(methodology = currentResultEmissionsMethodology()) {
-  return methodology === "eurocontrol_fast";
+function emissionsModelLabel() {
+  return state.emissions?.label || state.emissionsModel?.label || "EUROCONTROL Fast Model";
 }
 
 function hasEmissionsTotal(emissions) {
@@ -1114,38 +1059,17 @@ function hasEmissionsTotal(emissions) {
 }
 
 function unsupportedReasonLabel(reason) {
-  if (reason === "aircraft_not_supported") return "Aircraft not mapped to a supported emissions-model type";
-  if (reason === "aircraft_not_in_method_dataset") return "Aircraft type unavailable in emissions-model dataset";
-  if (!reason) return "Unsupported for the selected methodology";
+  if (reason === "aircraft_not_supported") return "Aircraft not mapped to an ICAO type with a SET curve";
+  if (reason === "aircraft_not_in_method_dataset") return "Aircraft type has no SET curve";
+  if (reason === "missing_route_coordinates") return "Airport coordinates unavailable";
+  if (reason === "emissions_curves_unavailable") return "SET curves not configured on this server";
+  if (!reason) return "Not estimated";
   return String(reason).replaceAll("_", " ");
 }
 
 function emissionsEstimateStatus(emissions) {
   if (emissions?.unsupportedReason) return unsupportedReasonLabel(emissions.unsupportedReason);
-  return hasEmissionsTotal(emissions) ? "Estimated" : "Unsupported";
-}
-
-function shouldShowWellToTank(methodology = currentResultEmissionsMethodology()) {
-  return state.includeWellToTank !== false && isCombinedMethodology(methodology);
-}
-
-function emissionsComponentBreakdownText(
-  emissions,
-  { includeWellToTank = shouldShowWellToTank(), formatter = formatEmissionsSummary } = {}
-) {
-  const parts = [];
-  if (Number.isFinite(emissions?.tankToWakeCo2eKg)) {
-    parts.push(`TTW ${formatter(emissions.tankToWakeCo2eKg)}`);
-  }
-  if (includeWellToTank && Number.isFinite(emissions?.wellToTankCo2eKg)) {
-    parts.push(`WTT ${formatter(emissions.wellToTankCo2eKg)}`);
-  }
-  return parts.join(" · ");
-}
-
-function emissionsSelectedScopeText(emissions) {
-  if (isEurocontrolFastMethodology(emissions?.methodology || state.emissions?.methodology)) return "TTW only";
-  return "";
+  return hasEmissionsTotal(emissions) ? "Estimated" : "Not estimated";
 }
 
 function emissionsTotalText(emissions) {
@@ -1155,11 +1079,7 @@ function emissionsTotalText(emissions) {
 
 function emissionsTotalTooltip(emissions) {
   if (!hasEmissionsTotal(emissions)) return "";
-  if (isEurocontrolFastMethodology(emissions?.methodology || state.emissions?.methodology)) {
-    return `${emissionsMethodologyLabel(state.emissions)} · TTW only · ${emissions.gasBasis || state.emissions?.gasBasis || "CO2 from fuel burn"}`;
-  }
-  if (!shouldShowWellToTank(emissions?.methodology || state.emissions?.methodology)) return "";
-  return emissionsComponentBreakdownText(emissions);
+  return `${emissionsModelLabel()} · ${emissions.gasBasis || "CO2 from fuel burn"}`;
 }
 
 function emissionsStatusText(emissions) {
@@ -1167,31 +1087,14 @@ function emissionsStatusText(emissions) {
   return formatEmissionsSummary(emissions.totalCo2eKg);
 }
 
-function emissionsColumnLabel(unit = "", methodology = currentResultEmissionsMethodology()) {
-  let label;
-  if (isEurocontrolFastMethodology(methodology)) {
-    label = "CO2e TTW";
-  } else if (isCombinedMethodology(methodology)) {
-    label = state.includeWellToTank === false ? "CO2e TTW" : "CO2e TTW+WTT";
-  } else {
-    label = "CO2e";
-  }
-  return unit ? `${label} (${unit})` : label;
+function emissionsColumnLabel(unit = "") {
+  return unit ? `CO2 (${unit})` : "CO2";
 }
 
 function emissionsRowSubtitle(emissions) {
   if (!emissions) return "";
-  if (isCombinedMethodology(state.emissions?.methodology)) {
-    const breakdown = shouldShowWellToTank(state.emissions?.methodology)
-      ? emissionsComponentBreakdownText(emissions, { formatter: formatEmissionsTons })
-      : "";
-    return [emissions.aircraftIcaoCode || emissions.profile || "", breakdown].filter(Boolean).join(" · ");
-  }
-  if (isEurocontrolFastMethodology(state.emissions?.methodology)) {
-    if (emissions.unsupportedReason) return unsupportedReasonLabel(emissions.unsupportedReason);
-    return emissions.aircraftIcaoCode || "";
-  }
-  return emissions.aircraftIcaoCode || emissionsMethodologyLabel(state.emissions);
+  if (emissions.unsupportedReason) return unsupportedReasonLabel(emissions.unsupportedReason);
+  return emissions.aircraftIcaoCode || "";
 }
 
 function detailList(rows) {
@@ -1368,7 +1271,7 @@ function resultColumns(hasTypeColumn) {
       label: emissionsColumnLabel("t"),
       sortKey: "emissions",
       className: "emissions-column",
-      title: "Estimated CO2e for this flight using the selected emissions model and WTT setting.",
+      title: "Estimated CO2 from fuel burn for this flight (EUROCONTROL Fast Model, SET 2025 curves).",
     },
   ];
 }
@@ -1391,7 +1294,7 @@ function modelColumns() {
       label: emissionsColumnLabel("t"),
       sortKey: "emissions",
       className: "numeric-column emissions-column",
-      title: "Total estimated CO2e for all flights in this model group.",
+      title: "Total estimated CO2 for all flights in this model group.",
     },
   ];
 }
@@ -1419,19 +1322,19 @@ function typicalColumns() {
       label: "UNK",
       sortKey: "unknown",
       className: "numeric-column",
-      title: "Flights without an emissions estimate under the selected emissions model.",
+      title: "Flights without an emissions estimate.",
     },
     {
       label: emissionsColumnLabel("kt"),
       sortKey: "emissions",
       className: "numeric-column emissions-column",
-      title: "Total estimated CO2e for the comparison period using the selected emissions model and WTT setting.",
+      title: "Total estimated CO2 for the comparison period.",
     },
     {
       label: `${emissionsColumnLabel("kt")} Diff`,
       sortKey: "emissions_diff",
       className: "numeric-column emissions-column",
-      title: "Difference between the current search total CO2e and this comparison period total.",
+      title: "Difference between the current search total CO2 and this comparison period total.",
     },
   ];
 }
@@ -1580,118 +1483,51 @@ function flightCsvRows(events) {
     event.landingAirportCode || "",
     formatDateTime(event.landingTime),
   ];
-  if (isEurocontrolFastMethodology()) {
-    const header = [
-      ...baseHeader,
-      "tCO2e TTW",
-      "Emissions method",
-      "Scope",
-      "Gas basis",
-      "Aircraft ICAO type",
-      "Observed duration (hr)",
-      "Status",
-    ];
-    return [
-      header,
-      ...events.map((event) => {
-        const emissions = event.emissions || {};
-        return [
-          ...baseRow(event),
-          formatTonsCell(emissions.totalCo2eKg),
-          emissionsMethodologyLabel(state.emissions),
-          emissions.scopeLabel || state.emissions?.scopeLabel || "Whole flight",
-          emissions.gasBasis || state.emissions?.gasBasis || "CO2 from fuel burn",
-          emissions.aircraftIcaoCode || "",
-          formatHoursCell(eventDurationHours(event)),
-          emissionsEstimateStatus(emissions),
-        ];
-      }),
-    ];
-  }
-  if (isCombinedMethodology()) {
-    const includeWtt = shouldShowWellToTank();
-    const header = [
-      ...baseHeader,
-      ...(includeWtt ? ["tCO2e WTT"] : []),
-      "tCO2e TTW",
-      "Emissions profile",
-      "Aircraft ICAO type",
-      "Calculation source",
-      "Fallback reason",
-      "Observed duration (hr)",
-    ];
-    return [
-      header,
-      ...events.map((event) => {
-        const emissions = event.emissions || {};
-        return [
-          ...baseRow(event),
-          ...(includeWtt ? [formatTonsCell(emissions.wellToTankCo2eKg)] : []),
-          formatTonsCell(emissions.tankToWakeCo2eKg),
-          emissions.profile || "",
-          emissions.aircraftIcaoCode || "",
-          emissions.calculationSource || "",
-          emissions.fallbackReason || "",
-          formatHoursCell(eventDurationHours(event)),
-        ];
-      }),
-    ];
-  }
-  const header = [...baseHeader, "Observed duration (hr)"];
-  return [header, ...events.map((event) => [...baseRow(event), formatHoursCell(eventDurationHours(event))])];
+  const header = [
+    ...baseHeader,
+    "tCO2",
+    "Emissions model",
+    "Scope",
+    "Gas basis",
+    "Aircraft ICAO type",
+    "Observed duration (hr)",
+    "Status",
+  ];
+  return [
+    header,
+    ...events.map((event) => {
+      const emissions = event.emissions || {};
+      return [
+        ...baseRow(event),
+        formatTonsCell(emissions.totalCo2eKg),
+        emissionsModelLabel(),
+        state.emissions?.scopeLabel || "Whole flight",
+        state.emissions?.gasBasis || "CO2 from fuel burn",
+        emissions.aircraftIcaoCode || "",
+        formatHoursCell(eventDurationHours(event)),
+        emissionsEstimateStatus(emissions),
+      ];
+    }),
+  ];
 }
 
 function modelCsvRows(groups) {
-  if (isEurocontrolFastMethodology()) {
-    return [
-      ["Model", "Flights", "Estimated flights", "Unsupported flights", "tCO2e TTW", "Emissions method", "Scope", "Gas basis"],
-      ...groups.map((group) => [
-        group.modelName || "Unknown model",
-        formatNumber(group.eventCount),
-        formatNumber(group.estimatedEventCount),
-        formatNumber(Math.max(0, Number(group.eventCount || 0) - Number(group.estimatedEventCount || 0))),
-        formatTonsCell(group.totalCo2eKg),
-        emissionsMethodologyLabel(state.emissions),
-        state.emissions?.scopeLabel || "Whole flight",
-        state.emissions?.gasBasis || "CO2 from fuel burn",
-      ]),
-    ];
-  }
-  if (isCombinedMethodology()) {
-    const includeWtt = shouldShowWellToTank();
-    return [
-      [
-        "Model",
-        "Flights",
-        "Estimated flights",
-        "EUROCONTROL curve flights",
-        "ATIM fallback flights",
-        ...(includeWtt ? ["tCO2e WTT"] : []),
-        "tCO2e TTW",
-        "Fallback reasons",
-      ],
-      ...groups.map((group) => [
-        group.modelName || "Unknown model",
-        formatNumber(group.eventCount),
-        formatNumber(group.estimatedEventCount),
-        formatNumber(group.eurocontrolCurveCount || 0),
-        formatNumber(group.atimDerivedCurveCount || 0),
-        ...(includeWtt ? [formatTonsCell(group.wellToTankCo2eKg)] : []),
-        formatTonsCell(group.tankToWakeCo2eKg),
-        Object.entries(group.fallbackReasonCounts || {})
-          .map(([reason, count]) => `${reason}: ${count}`)
-          .join("; "),
-      ]),
-    ];
-  }
   return [
-    ["Model", "Flights"],
-    ...groups.map((group) => [group.modelName || "Unknown model", formatNumber(group.eventCount)]),
+    ["Model", "Flights", "Estimated flights", "Unestimated flights", "tCO2", "Emissions model", "Scope", "Gas basis"],
+    ...groups.map((group) => [
+      group.modelName || "Unknown model",
+      formatNumber(group.eventCount),
+      formatNumber(group.estimatedEventCount),
+      formatNumber(Math.max(0, Number(group.eventCount || 0) - Number(group.estimatedEventCount || 0))),
+      formatTonsCell(group.totalCo2eKg),
+      emissionsModelLabel(),
+      state.emissions?.scopeLabel || "Whole flight",
+      state.emissions?.gasBasis || "CO2 from fuel burn",
+    ]),
   ];
 }
 
 function typicalCsvRows(rows) {
-  const includeWtt = shouldShowWellToTank();
   return [
     [
       "Period",
@@ -1699,10 +1535,8 @@ function typicalCsvRows(rows) {
       "End",
       "Events",
       "Unknown flights",
-      "Total CO2e (kt)",
-      "Total CO2e difference (kt)",
-      "TTW CO2e (kt)",
-      ...(includeWtt ? ["WTT CO2e (kt)"] : []),
+      "Total CO2 (kt)",
+      "Total CO2 difference (kt)",
     ],
     ...rows.map((row) => [
       typicalComparisonText(row) || row.label,
@@ -1712,8 +1546,6 @@ function typicalCsvRows(rows) {
       formatNumber(row.emissions?.missingEventCount || 0),
       formatKilotonnesCell(row.emissions?.totalCo2eKg),
       formatKilotonnesCell(typicalEmissionsDiffKg(row)),
-      formatKilotonnesCell(row.emissions?.tankToWakeCo2eKg),
-      ...(includeWtt ? [formatKilotonnesCell(row.emissions?.wellToTankCo2eKg)] : []),
     ]),
   ];
 }
@@ -1802,8 +1634,6 @@ function typicalCacheKey() {
     bbox,
     aircraftType: els.aircraftType.value || "",
     airportType: els.airportType.value || "",
-    emissionsMethodology: els.emissionsMethodology.value || "",
-    includeWellToTank: state.includeWellToTank,
     airportIds: state.airports.map((airport) => airport.airportId).sort((left, right) => left - right),
   });
 }
@@ -1849,8 +1679,6 @@ async function loadTypicalResults() {
           end: fromLocalDateTimeInput(period.endInput),
           airportIds: state.airports.map((airport) => airport.airportId),
           aircraftType: els.aircraftType.value || null,
-          emissionsMethodology: els.emissionsMethodology.value,
-          includeWellToTank: state.includeWellToTank,
         },
         {
           signal: abortController.signal,
@@ -2143,20 +1971,10 @@ function setFlightDetailHeading(event) {
   els.flightDetailSubtitle.hidden = true;
 }
 
-function currentResultEmissionsMethodology() {
-  return state.emissions?.methodology || els.emissionsMethodology.value || "combined";
-}
-
-function detailCacheKey(eventId) {
-  return [eventId, currentResultEmissionsMethodology(), state.includeWellToTank ? "wtt" : "ttw"].join(":");
-}
-
 async function fetchEventDetail(event) {
-  const key = detailCacheKey(event.eventId);
+  const key = String(event.eventId);
   if (state.detailCache.has(key)) return state.detailCache.get(key);
   const url = new URL(`/api/events/${encodeURIComponent(event.eventId)}`, window.location.origin);
-  url.searchParams.set("emissionsMethodology", currentResultEmissionsMethodology());
-  url.searchParams.set("includeWellToTank", state.includeWellToTank);
   const payload = await fetchJson(url);
   const detail = payload.event || null;
   if (!detail) throw new Error("Flight detail unavailable");
@@ -2234,50 +2052,36 @@ function renderFlightDetail(event) {
   }
 
   if (emissions) {
-    const includeWtt = shouldShowWellToTank();
     const methodRows = [
-      ["Methodology", escapeHtml(emissionsMethodologyLabel(state.emissions))],
+      ["Model", escapeHtml(emissionsModelLabel())],
       ["Status", escapeHtml(emissionsEstimateStatus(emissions))],
-      ["Accounting", escapeHtml(isCombinedMethodology(currentResultEmissionsMethodology()) && includeWtt ? "TTW + WTT" : "TTW only")],
-      ["Calculation source", escapeHtml(emissions.calculationSource || "Unknown")],
-      ["Fallback reason", escapeHtml(emissions.fallbackReason || "None")],
+      ["Gas basis", escapeHtml(emissions.gasBasis || "CO2 from fuel burn")],
       ["Aircraft ICAO type", escapeHtml(emissions.aircraftIcaoCode || "Unknown")],
       ["Curve basis", escapeHtml(emissions.eurocontrolCurveBasis || "Unknown")],
       ["Curve source", escapeHtml(emissions.eurocontrolCurveSource || "None")],
     ];
-    const curveRows = [
-      ["Great-circle distance", escapeHtml(formatDistanceNm(emissions.greatCircleNm))],
-      ["Corrected distance", escapeHtml(formatDistanceNm(emissions.correctedDistanceNm))],
-      ["Distance correction", escapeHtml(formatDistanceKm(emissions.gcdCorrectionKm))],
-      ["Curve segment", escapeHtml(emissions.curveSegment || "Unknown")],
-      ["Segment start", escapeHtml(formatDistanceNm(emissions.segmentStartNm))],
-      ["Segment end", escapeHtml(formatCurveSegmentEndNm(emissions.segmentEndNm))],
-      ["Segment start fuel", escapeHtml(formatFuelKg(emissions.segmentStartFuelKg))],
-      ["Segment end fuel", escapeHtml(formatFuelKg(emissions.segmentEndFuelKg))],
-      ["Segment slope", escapeHtml(Number.isFinite(emissions.segmentSlopeKgPerNm) ? `${formatDecimal(emissions.segmentSlopeKgPerNm, 4)} kg fuel/nm` : "None")],
-      ["Fuel", escapeHtml(formatFuelKg(emissions.fuelKg || emissions.totalFuelKg))],
-      ["CO2 coefficient", escapeHtml(Number.isFinite(emissions.co2Coefficient) ? `${formatDecimal(emissions.co2Coefficient, 3)} kg CO2/kg fuel` : "None")],
-      ["Tank-to-wake CO2e", escapeHtml(formatCo2eKg(emissions.tankToWakeCo2eKg))],
-      ...(includeWtt ? [["Well-to-tank CO2e", escapeHtml(formatCo2eKg(emissions.wellToTankCo2eKg))]] : []),
-      ["Total emissions", escapeHtml(formatCo2eKg(emissions.totalCo2eKg))],
-    ];
-    const profileRows = [
-      ["Profile", escapeHtml(emissions.profile || "None")],
-      ["Profile selection", escapeHtml(profileSourceLabel(emissions.profileSource))],
-      ["Fuel burn", escapeHtml(`${formatFuelGph(emissions.burnGph)}`)],
-      ["Cruise speed", escapeHtml(formatSpeed(emissions.speedKts))],
-      ["Fuel source", sourceHtml(emissions.fuelSource)],
-      ["Speed source", sourceHtml(emissions.speedSource)],
-    ];
     sections.push(`<section class="detail-section"><h3>Method</h3>${detailList(methodRows)}</section>`);
-    sections.push(`<section class="detail-section"><h3>Curve</h3>${detailList(curveRows)}</section>`);
-    if (isCombinedMethodology(currentResultEmissionsMethodology())) {
-      sections.push(`<section class="detail-section"><h3>ATIM Fallback Profile</h3>${detailList(profileRows)}</section>`);
+    if (hasEmissionsTotal(emissions)) {
+      const curveRows = [
+        ["Great-circle distance", escapeHtml(formatDistanceNm(emissions.greatCircleNm))],
+        ["Corrected distance", escapeHtml(formatDistanceNm(emissions.correctedDistanceNm))],
+        ["Distance correction", escapeHtml(formatDistanceKm(emissions.gcdCorrectionKm))],
+        ["Curve segment", escapeHtml(emissions.curveSegment || "Unknown")],
+        ["Segment start", escapeHtml(formatDistanceNm(emissions.segmentStartNm))],
+        ["Segment end", escapeHtml(formatCurveSegmentEndNm(emissions.segmentEndNm))],
+        ["Segment start fuel", escapeHtml(formatFuelKg(emissions.segmentStartFuelKg))],
+        ["Segment end fuel", escapeHtml(formatFuelKg(emissions.segmentEndFuelKg))],
+        ["Segment slope", escapeHtml(Number.isFinite(emissions.segmentSlopeKgPerNm) ? `${formatDecimal(emissions.segmentSlopeKgPerNm, 4)} kg fuel/nm` : "None")],
+        ["Fuel", escapeHtml(formatFuelKg(emissions.fuelKg || emissions.totalFuelKg))],
+        ["CO2 coefficient", escapeHtml(Number.isFinite(emissions.co2Coefficient) ? `${formatDecimal(emissions.co2Coefficient, 3)} kg CO2/kg fuel` : "None")],
+        ["CO2", escapeHtml(formatCo2Kg(emissions.totalCo2eKg))],
+      ];
+      sections.push(`<section class="detail-section"><h3>Curve</h3>${detailList(curveRows)}</section>`);
     }
   } else {
     sections.push(
       `<section class="detail-section"><h3>Emissions</h3>${detailList([
-        ["Status", "Unsupported for the selected methodology"],
+        ["Status", "Not estimated"],
         ["Emissions", "None"],
       ])}</section>`
     );
@@ -2550,18 +2354,7 @@ async function loadMeta() {
     option.textContent = type.replaceAll("_", " ");
     els.airportType.append(option);
   }
-  const methodologies = meta.emissionsMethodologies?.length
-    ? meta.emissionsMethodologies
-    : [
-        { value: "combined", label: "Combined Model" },
-        { value: "none", label: "None" },
-      ];
-  for (const methodology of methodologies) {
-    const option = document.createElement("option");
-    option.value = methodology.value;
-    option.textContent = methodology.label;
-    els.emissionsMethodology.append(option);
-  }
+  state.emissionsModel = meta.emissionsModel || null;
   els.start.value = DEFAULT_DATE_RANGE.start;
   els.end.value = DEFAULT_DATE_RANGE.end;
   applyInitialUrlState();
@@ -2590,7 +2383,6 @@ async function runSearch() {
   showResultsLoading("Preparing query");
   try {
     closeFlightDetail({ updateUrl: false });
-    state.includeWellToTank = Boolean(els.includeWtt.checked);
     const searchStarted = performance.now();
     const bbox = bboxFromInputs();
     setStatus("Loading airports");
@@ -2615,8 +2407,6 @@ async function runSearch() {
       end: fromLocalDateTimeInput(els.end.value),
       airportIds: state.airports.map((airport) => airport.airportId),
       aircraftType: els.aircraftType.value || null,
-      emissionsMethodology: els.emissionsMethodology.value,
-      includeWellToTank: state.includeWellToTank,
     };
     state.events = [];
     state.emissions = null;
@@ -2783,22 +2573,11 @@ function renderModelRows(groups, columns) {
   return (
     groups
       .map((group) => {
-        const emissionsDetail =
-          isEurocontrolFastMethodology() || !shouldShowWellToTank()
-            ? ""
-            : [
-                emissionsSelectedScopeText(group),
-                emissionsComponentBreakdownText(group, { formatter: formatEmissionsTons }),
-              ]
-                .filter(Boolean)
-                .join(" · ");
         const values = {
           model: `<strong>${escapeHtml(group.modelName)}</strong>`,
           flights: `<strong>${escapeHtml(formatNumber(group.eventCount))}</strong>`,
           estimated: `<strong>${escapeHtml(formatNumber(group.estimatedEventCount))}</strong>`,
-          emissions: `<strong>${escapeHtml(formatEmissionsTons(group.totalCo2eKg))}</strong>${
-            emissionsDetail ? `<span>${escapeHtml(emissionsDetail)}</span>` : ""
-          }`,
+          emissions: `<strong>${escapeHtml(formatEmissionsTons(group.totalCo2eKg))}</strong>`,
         };
         return `
         <tr class="model-row">
@@ -2845,10 +2624,9 @@ function renderTypicalRows(rows, columns) {
 }
 
 function openSettingsModal() {
-  els.includeWtt.checked = state.includeWellToTank;
   els.settingsModal.hidden = false;
   els.settings.setAttribute("aria-expanded", "true");
-  els.includeWtt.focus();
+  els.settingsClose.focus();
 }
 
 function closeSettingsModal({ restoreFocus = true } = {}) {
@@ -2856,16 +2634,6 @@ function closeSettingsModal({ restoreFocus = true } = {}) {
   els.settingsModal.hidden = true;
   els.settings.setAttribute("aria-expanded", "false");
   if (restoreFocus) els.settings.focus();
-}
-
-function applyWellToTankSetting() {
-  const includeWellToTank = Boolean(els.includeWtt.checked);
-  if (state.includeWellToTank === includeWellToTank) return;
-  state.includeWellToTank = includeWellToTank;
-  scheduleUrlStateUpdate();
-  if (state.initialSearchStarted && state.metaReady && state.mapReady) {
-    void runSearch();
-  }
 }
 
 function applyTypicalPeriod(periodKey) {
@@ -2926,10 +2694,6 @@ els.settingsModal.addEventListener("click", (event) => {
   }
 });
 
-els.includeWtt.addEventListener("change", () => {
-  applyWellToTankSetting();
-});
-
 els.useMapBounds.addEventListener("click", () => {
   useMapBounds();
 });
@@ -2945,7 +2709,7 @@ for (const input of [els.minLat, els.minLon, els.maxLat, els.maxLon]) {
   });
 }
 
-for (const input of [els.start, els.end, els.aircraftType, els.airportType, els.emissionsMethodology]) {
+for (const input of [els.start, els.end, els.aircraftType, els.airportType]) {
   input.addEventListener("change", () => {
     scheduleUrlStateUpdate();
   });
