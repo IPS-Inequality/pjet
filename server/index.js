@@ -1147,7 +1147,10 @@ function summarizeEmissionsForDetail(emissions) {
 }
 
 function buildModelGroups(rows, estimates) {
-  const groups = new Map();
+  return modelGroupsFromMap(addModelGroups(new Map(), rows, estimates));
+}
+
+function addModelGroups(groups, rows, estimates) {
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     const emissions = estimates[index] || null;
@@ -1166,25 +1169,42 @@ function buildModelGroups(rows, estimates) {
     }
     groups.set(key, current);
   }
+  return groups;
+}
+
+function modelGroupsFromMap(groups) {
   return [...groups.values()].map((group) => ({
     ...group,
     totalCo2eKg: group.estimatedEventCount ? roundNumber(group.totalCo2eKg) : null,
   }));
 }
 
-function summarizeEmissionsForEstimates(eventCount, estimates) {
-  let totalCo2eKg = 0;
-  let estimatedEventCount = 0;
-  const unsupportedReasonCounts = {};
+// Running totals for streamed searches: each chunk is added once, instead of re-summing
+// every row seen so far at every chunk (which made long searches quadratic).
+function createEmissionsTotals() {
+  return { totalCo2eKg: 0, estimatedEventCount: 0, unsupportedReasonCounts: {} };
+}
+
+function addEmissionsEstimates(totals, estimates) {
   for (const estimate of estimates) {
     if (estimate && Number.isFinite(estimate.totalCo2eKg)) {
-      totalCo2eKg += estimate.totalCo2eKg;
-      estimatedEventCount += 1;
+      totals.totalCo2eKg += estimate.totalCo2eKg;
+      totals.estimatedEventCount += 1;
     } else {
       const reason = estimate?.unsupportedReason || "unsupported";
-      unsupportedReasonCounts[reason] = (unsupportedReasonCounts[reason] || 0) + 1;
+      totals.unsupportedReasonCounts[reason] = (totals.unsupportedReasonCounts[reason] || 0) + 1;
     }
   }
+  return totals;
+}
+
+function summarizeEmissionsForEstimates(eventCount, estimates) {
+  return summarizeEmissionsTotals(eventCount, addEmissionsEstimates(createEmissionsTotals(), estimates));
+}
+
+function summarizeEmissionsTotals(eventCount, totals) {
+  const { totalCo2eKg, estimatedEventCount } = totals;
+  const unsupportedReasonCounts = { ...totals.unsupportedReasonCounts };
   return {
     methodology: EMISSIONS_MODEL.value,
     label: EMISSIONS_MODEL.label,
@@ -1575,8 +1595,8 @@ function createApi(db, authStore) {
       progress: streamProgress(0, totalCount, startedAt),
     });
 
-    const allRows = [];
-    const allEstimates = [];
+    const emissionsTotals = createEmissionsTotals();
+    const modelGroupTotals = new Map();
     let pendingRows = [];
     let processed = 0;
 
@@ -1586,13 +1606,11 @@ function createApi(db, authStore) {
       const chunkEstimates = chunkRows.length
         ? estimateEmissionRows(chunkRows)
         : [];
-      for (let index = 0; index < chunkRows.length; index += 1) {
-        allRows.push(chunkRows[index]);
-        allEstimates.push(chunkEstimates[index] || null);
-      }
+      addEmissionsEstimates(emissionsTotals, chunkRows.map((_, index) => chunkEstimates[index] || null));
+      addModelGroups(modelGroupTotals, chunkRows, chunkEstimates);
       processed += chunkRows.length;
-      const emissions = summarizeEmissionsForEstimates(allRows.length, allEstimates);
-      const modelGroups = buildModelGroups(allRows, allEstimates);
+      const emissions = summarizeEmissionsTotals(processed, emissionsTotals);
+      const modelGroups = modelGroupsFromMap(modelGroupTotals);
       return writeStreamJson(response, {
         type,
         count: totalCount,
@@ -1662,7 +1680,7 @@ function createApi(db, authStore) {
       progress: streamProgress(0, totalCount, startedAt),
     });
 
-    const allEstimates = [];
+    const emissionsTotals = createEmissionsTotals();
     let pendingRows = [];
     let processed = 0;
 
@@ -1672,9 +1690,9 @@ function createApi(db, authStore) {
       const chunkEstimates = chunkRows.length
         ? estimateEmissionRows(chunkRows)
         : [];
-      allEstimates.push(...chunkEstimates);
+      addEmissionsEstimates(emissionsTotals, chunkEstimates);
       processed += chunkRows.length;
-      const emissions = summarizeEmissionsForEstimates(processed, allEstimates);
+      const emissions = summarizeEmissionsTotals(processed, emissionsTotals);
       return writeStreamJson(response, {
         type,
         count: totalCount,
