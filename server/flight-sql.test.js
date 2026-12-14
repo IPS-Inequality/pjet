@@ -6,6 +6,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 import {
   AIRPORT_COUNTS_SQL,
+  AIRPORT_MOVEMENTS_SQL,
   EVENT_COUNT_SQL,
   EVENT_DETAIL_SQL,
   EVENT_ROWS_SQL,
@@ -196,6 +197,27 @@ test("looks up a flight by its takeoff endpoint id only", () => {
     for (const eventId of [11, 14, 20, 999]) {
       assert.equal(detail.get({ eventId, maxFlightSeconds: MAX_FLIGHT_SECONDS }), undefined, `endpoint ${eventId}`);
     }
+  } finally {
+    ledger.close();
+  }
+});
+
+test("airport movements count every takeoff and landing, paired or not", () => {
+  const ledger = createLedger();
+  try {
+    const p = params({ airportIds: [A, B] });
+    const movementParams = { airportIdsJson: p.airportIdsJson, aircraftType: p.aircraftType, startTs: p.startTs, endTs: p.endTs };
+    const all = ledger.db.prepare(AIRPORT_MOVEMENTS_SQL).all(movementParams);
+    assert.deepEqual(
+      all.map((row) => [row.code, row.all_takeoffs, row.all_landings]).sort(),
+      [["AAAA", 4, 2], ["BBBB", 1, 4]]
+    );
+    const paired = ledger.db.prepare(AIRPORT_COUNTS_SQL).all(p);
+    // A: JET_GAP's takeoff never pairs. B: JET_GAP's landing and PISTON's lone landing never pair.
+    assert.deepEqual(
+      paired.map((row) => [row.code, row.takeoffs, row.landings]).sort(),
+      [["AAAA", 3, 2], ["BBBB", 1, 2]]
+    );
   } finally {
     ledger.close();
   }
