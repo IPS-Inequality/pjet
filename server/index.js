@@ -626,16 +626,19 @@ function clearSessionCookie(response) {
   response.set("set-cookie", `${COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
 }
 
-function isLoopbackAddress(address) {
-  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+// request.ip honours "trust proxy" (loopback): Express walks X-Forwarded-For from the
+// right and stops at the first untrusted address. Taking the first (left-most) entry
+// instead lets a client pick its own key behind any proxy that appends to the header.
+function loginClientKey(request) {
+  return request.ip || request.socket.remoteAddress || "unknown";
 }
 
-function loginClientKey(request) {
-  const peer = request.socket.remoteAddress || "unknown";
-  if (!isLoopbackAddress(peer)) return peer;
-  const forwarded = request.headers["x-forwarded-for"];
-  if (typeof forwarded !== "string") return peer;
-  return forwarded.split(",")[0].trim() || peer;
+const LOGIN_ATTEMPTS_PRUNE_AT = 10_000;
+
+function pruneLoginAttempts(now = Date.now()) {
+  for (const [key, attempt] of LOGIN_ATTEMPTS) {
+    if (attempt.resetAt <= now) LOGIN_ATTEMPTS.delete(key);
+  }
 }
 
 function loginRetryAfterSeconds(clientKey, now = Date.now()) {
@@ -649,6 +652,9 @@ function loginRetryAfterSeconds(clientKey, now = Date.now()) {
 }
 
 function recordFailedLogin(clientKey, now = Date.now()) {
+  // Entries are otherwise only removed when the same key comes back, so many one-off
+  // addresses would grow the map without bound.
+  if (LOGIN_ATTEMPTS.size >= LOGIN_ATTEMPTS_PRUNE_AT) pruneLoginAttempts(now);
   const attempt = LOGIN_ATTEMPTS.get(clientKey);
   if (!attempt || attempt.resetAt <= now) {
     LOGIN_ATTEMPTS.set(clientKey, { failures: 1, resetAt: now + LOGIN_WINDOW_MS });
@@ -657,7 +663,7 @@ function recordFailedLogin(clientKey, now = Date.now()) {
   attempt.failures += 1;
 }
 
-function login(request, response, authStore) {
+async function login(request, response, authStore) {
   const clientKey = loginClientKey(request);
   const retryAfter = loginRetryAfterSeconds(clientKey);
   if (retryAfter) {
@@ -666,7 +672,7 @@ function login(request, response, authStore) {
     return;
   }
   const password = typeof request.body?.password === "string" ? request.body.password : "";
-  const credential = password ? authStore.findByPassword(password) : null;
+  const credential = password ? await authStore.findByPasswordAsync(password) : null;
   if (!credential) {
     recordFailedLogin(clientKey);
     response.status(401).json({ error: "Invalid password" });
@@ -1226,7 +1232,7 @@ function createApi(db, authStore) {
   });
   app.use(express.json({ limit: "1mb" }));
 
-  app.post("/api/login", (request, response) => login(request, response, authStore));
+  app.post("/api/login", (request, response, next) => login(request, response, authStore).catch(next));
   app.post("/api/logout", logout);
   app.get("/api/session", (request, response) => {
     const credential = authenticatedCredential(request, authStore);
