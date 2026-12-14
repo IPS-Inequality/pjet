@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { ADMIN_ROLE, VOUCHER_ROLE, openAuthStore } from "./auth-store.js";
 import {
   AIRPORT_COUNTS_SQL,
+  AIRPORT_MOVEMENTS_SQL,
   EVENT_COUNT_SQL,
   EVENT_DETAIL_SQL,
   EVENT_ROWS_SQL,
@@ -1435,7 +1436,18 @@ function createApi(db, authStore) {
   }
 
   function queryAirportCounts(params) {
-    return db
+    const movements = new Map(
+      db
+        .prepare(AIRPORT_MOVEMENTS_SQL)
+        .all({
+          airportIdsJson: params.airportIdsJson,
+          aircraftType: params.aircraftType,
+          startTs: params.startTs,
+          endTs: params.endTs,
+        })
+        .map((row) => [row.airport_id, row])
+    );
+    const counts = db
       .prepare(AIRPORT_COUNTS_SQL)
       .all(params)
       .map((row) => ({
@@ -1448,7 +1460,28 @@ function createApi(db, authStore) {
         operations: Number(row.operations || 0),
         takeoffs: Number(row.takeoffs || 0),
         landings: Number(row.landings || 0),
+        allTakeoffs: Number(movements.get(row.airport_id)?.all_takeoffs || 0),
+        allLandings: Number(movements.get(row.airport_id)?.all_landings || 0),
       }));
+    // Airports whose movements in the window never pair into a flight.
+    const counted = new Set(counts.map((row) => row.airportId));
+    for (const row of movements.values()) {
+      if (counted.has(row.airport_id)) continue;
+      counts.push({
+        airportId: row.airport_id,
+        code: row.code,
+        name: row.name,
+        latitude: row.lat_e7 / 1e7,
+        longitude: row.lon_e7 / 1e7,
+        airportType: row.airport_type,
+        operations: 0,
+        takeoffs: 0,
+        landings: 0,
+        allTakeoffs: Number(row.all_takeoffs || 0),
+        allLandings: Number(row.all_landings || 0),
+      });
+    }
+    return counts;
   }
 
   function queryEventCount(params) {

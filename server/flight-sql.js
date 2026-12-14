@@ -148,6 +148,38 @@ GROUP BY f.matched_airport_id
 ORDER BY operations DESC, a.code ASC
 `;
 
+// Every takeoff and landing at the selected airports in the window, paired or not.
+// AIRPORT_COUNTS_SQL counts only movements that pair into flights, which undercounts
+// airports where reception near the ground is patchy (one end of many flights is
+// missed). Both are reported so the gap is visible.
+export const AIRPORT_MOVEMENTS_SQL = `
+WITH selected_airports(airport_id) AS (
+  SELECT CAST(value AS INTEGER) FROM json_each(@airportIdsJson)
+),
+selected_types(aircraft_type_id) AS (
+  SELECT aircraft_type_id FROM aircraft.aircraft_types WHERE label = @aircraftType
+)
+SELECT
+  e.airport_id,
+  SUM(CASE WHEN e.is_landing = 0 THEN 1 ELSE 0 END) AS all_takeoffs,
+  SUM(CASE WHEN e.is_landing = 1 THEN 1 ELSE 0 END) AS all_landings,
+  a.code,
+  a.name,
+  a.lat_e7,
+  a.lon_e7,
+  t.label AS airport_type
+FROM selected_airports s
+JOIN endpoints e ON e.airport_id = s.airport_id
+JOIN airports.airports a ON a.airport_id = e.airport_id
+JOIN airports.airport_types t ON t.airport_type_id = a.airport_type_id
+WHERE e.ts >= @startTs AND e.ts < @endTs
+  AND (@aircraftType IS NULL OR EXISTS (
+    SELECT 1 FROM aircraft.aircraft ac
+    WHERE ac.icao_id = e.icao_id AND ac.aircraft_type_id IN (SELECT aircraft_type_id FROM selected_types)
+  ))
+GROUP BY e.airport_id
+`;
+
 export const EVENT_DETAIL_SQL = `
 WITH flight AS (
   SELECT
