@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -9,6 +10,7 @@ const PASSWORD_HASH_PREFIX = "scrypt";
 const PASSWORD_HASH_BYTES = 64;
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const PASSWORD_STORAGE_VERSION = "scrypt-v1";
+const scryptAsync = promisify(scrypt);
 
 function nowIso() {
   return new Date().toISOString();
@@ -40,6 +42,21 @@ function verifyPassword(password, storedValue) {
   try {
     const expected = Buffer.from(hashValue, "base64url");
     const actual = scryptSync(password, Buffer.from(saltValue, "base64url"), expected.length, SCRYPT_OPTIONS);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+// Same check as verifyPassword, but scrypt runs on libuv's thread pool, so a login
+// (which may try every stored credential) does not stall other requests.
+async function verifyPasswordAsync(password, storedValue) {
+  if (!isPasswordHash(storedValue)) return false;
+  const [, saltValue, hashValue, ...extra] = storedValue.split("$");
+  if (!saltValue || !hashValue || extra.length) return false;
+  try {
+    const expected = Buffer.from(hashValue, "base64url");
+    const actual = await scryptAsync(password, Buffer.from(saltValue, "base64url"), expected.length, SCRYPT_OPTIONS);
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   } catch {
     return false;
@@ -165,6 +182,13 @@ export class AuthStore {
   findByPassword(password) {
     for (const row of this.findCredentialsByPasswordStatement.all()) {
       if (verifyPassword(password, row.password)) return storedCredential(row);
+    }
+    return null;
+  }
+
+  async findByPasswordAsync(password) {
+    for (const row of this.findCredentialsByPasswordStatement.all()) {
+      if (await verifyPasswordAsync(password, row.password)) return storedCredential(row);
     }
     return null;
   }

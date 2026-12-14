@@ -75,3 +75,15 @@ test("auth store migrates a legacy plaintext credential on open", (context) => {
   authDb.close();
   store.close();
 });
+
+test("async password lookup matches the sync one", async (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pjet-auth-"));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = openAuthStore(directory, { bootstrapPassword: "initial-admin" });
+  context.after(() => store.close());
+  const voucherId = store.createVoucher("press-voucher");
+  assert.deepEqual(await store.findByPasswordAsync("press-voucher"), store.findByPassword("press-voucher"));
+  assert.equal((await store.findByPasswordAsync("press-voucher")).credentialId, voucherId);
+  assert.equal((await store.findByPasswordAsync("initial-admin")).role, ADMIN_ROLE);
+  assert.equal(await store.findByPasswordAsync("wrong"), null);
+});
