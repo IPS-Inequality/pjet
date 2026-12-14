@@ -39,6 +39,11 @@ PJET keeps two directories apart:
 | `PJET_ADSBFI_DB_DIR` | `$ADSBFI_DB_DIR`, else `../adsbfi-proxy/data/db` | adsbfi-proxy's `events.sqlite`, `airports.sqlite`, `aircraft.sqlite`, `build_state.sqlite` and `proxy-status.json`; read only |
 | `PJET_DB_DIR` | `$PJET_DATA_DIR/pjet` | PJET's own `auth.sqlite` |
 | `PJET_DATA_DIR` | `data/` | root for PJET's own ignored files, including the default `eurocontrol.csv` |
+| `PJET_MAX_SEARCH_DAYS` | `0` (no cap) | optional longest search window for voucher logins; admins are not capped |
+| `PJET_MAX_SEARCH_AIRPORTS` | `0` (no cap) | optional most airports in one voucher search |
+
+Each voucher login runs one search at a time: starting a new search cancels the
+one still running from the same login.
 
 The defaults suit an adsbfi-proxy checkout next to this repository. The server
 also accepts `--adsbfi-db-dir` and `--db-dir`. PJET needs read access to the

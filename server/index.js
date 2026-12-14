@@ -43,6 +43,17 @@ const parsedEmissionsCacheMax = Number(
   environment("PJET_EMISSIONS_CACHE_MAX", DEFAULT_EMISSIONS_CACHE_MAX)
 );
 const EMISSIONS_CACHE_MAX = Number.isFinite(parsedEmissionsCacheMax) ? Math.max(0, parsedEmissionsCacheMax) : DEFAULT_EMISSIONS_CACHE_MAX;
+// Search limits for voucher logins (admins are exempt). SQLite queries run on the main
+// thread, so the main protection is one search at a time per voucher: a long download
+// still works, but one login can't run several in parallel. Window and airport caps are
+// available but off by default (0 = no cap).
+function nonNegativeSetting(name, fallback) {
+  const value = Number(environment(name, fallback));
+  return Number.isFinite(value) ? Math.max(0, value) : fallback;
+}
+const VOUCHER_MAX_SEARCH_DAYS = nonNegativeSetting("PJET_MAX_SEARCH_DAYS", 0);
+const VOUCHER_MAX_SEARCH_AIRPORTS = nonNegativeSetting("PJET_MAX_SEARCH_AIRPORTS", 0);
+const VOUCHER_SEARCHES_RUNNING = new Map();
 const MODEL_DISPLAY_CACHE = new Map();
 const EUROCONTROL_ICAO_CACHE = new Map();
 const EUROCONTROL_ROUTE_CACHE = new Map();
@@ -706,6 +717,25 @@ function requireAdmin(request, response, next) {
     response.status(403).json({ error: "Admin password required" });
     return;
   }
+  next();
+}
+
+// One search at a time per voucher: a new search from the same login cancels the one
+// still running (the page already abandons a search when its inputs change; this makes
+// the server stop working on it too). Streamed searches stop at their next chunk.
+function oneSearchPerVoucher(request, response, next) {
+  const credential = request.authCredential;
+  if (credential?.role !== VOUCHER_ROLE) {
+    next();
+    return;
+  }
+  const key = credential.credentialId;
+  const previous = VOUCHER_SEARCHES_RUNNING.get(key);
+  if (previous && !previous.writableEnded) previous.destroy();
+  VOUCHER_SEARCHES_RUNNING.set(key, response);
+  response.once("close", () => {
+    if (VOUCHER_SEARCHES_RUNNING.get(key) === response) VOUCHER_SEARCHES_RUNNING.delete(key);
+  });
   next();
 }
 
@@ -1394,13 +1424,21 @@ function createApi(db, authStore) {
     }
   });
 
-  function parseEventQuery(payload) {
+  function parseEventQuery(payload, credential) {
     const startTs = parseTime(payload.start, "start");
     const endTs = parseTime(payload.end, "end");
     if (endTs <= startTs) {
       throw new Error("end must be after start");
     }
     const airportIds = normalizeAirportIds(payload.airportIds);
+    if (credential?.role !== ADMIN_ROLE) {
+      if (VOUCHER_MAX_SEARCH_DAYS && endTs - startTs > VOUCHER_MAX_SEARCH_DAYS * 86_400) {
+        throw new Error(`the search window must be ${VOUCHER_MAX_SEARCH_DAYS} days or less; split longer periods`);
+      }
+      if (VOUCHER_MAX_SEARCH_AIRPORTS && airportIds.length > VOUCHER_MAX_SEARCH_AIRPORTS) {
+        throw new Error(`a search must cover ${VOUCHER_MAX_SEARCH_AIRPORTS} airports or fewer`);
+      }
+    }
     const aircraftType =
       typeof payload.aircraftType === "string" && payload.aircraftType.trim() ? payload.aircraftType.trim() : null;
     return {
@@ -1455,8 +1493,8 @@ function createApi(db, authStore) {
     return Number(db.prepare(EVENT_COUNT_SQL).get(params)?.count || 0);
   }
 
-  function queryEvents(payload) {
-    const query = parseEventQuery(payload);
+  function queryEvents(payload, credential) {
+    const query = parseEventQuery(payload, credential);
     if (!query.airportIds.length) {
       return emptyEventQueryResult(query);
     }
@@ -1506,8 +1544,8 @@ function createApi(db, authStore) {
     return true;
   }
 
-  async function streamEvents(payload, response) {
-    const query = parseEventQuery(payload);
+  async function streamEvents(payload, response, credential) {
+    const query = parseEventQuery(payload, credential);
     response.status(200);
     response.set({
       "Content-Type": "application/x-ndjson; charset=utf-8",
@@ -1618,8 +1656,8 @@ function createApi(db, authStore) {
     response.end();
   }
 
-  async function streamEventSummary(payload, response) {
-    const query = parseEventQuery(payload);
+  async function streamEventSummary(payload, response, credential) {
+    const query = parseEventQuery(payload, credential);
     response.status(200);
     response.set({
       "Content-Type": "application/x-ndjson; charset=utf-8",
@@ -1709,9 +1747,9 @@ function createApi(db, authStore) {
     return rowToEventDetail(row, emissionsResult.estimates[0] || null);
   }
 
-  app.post("/api/events", (request, response, next) => {
+  app.post("/api/events", oneSearchPerVoucher, (request, response, next) => {
     try {
-      const result = queryEvents(request.body || {});
+      const result = queryEvents(request.body || {}, request.authCredential);
       recordSuccessfulQuery(request, authStore);
       response.json({
         count: result.events.length,
@@ -1726,9 +1764,9 @@ function createApi(db, authStore) {
     }
   });
 
-  app.post("/api/events/stream", async (request, response, next) => {
+  app.post("/api/events/stream", oneSearchPerVoucher, async (request, response, next) => {
     try {
-      await streamEvents(request.body || {}, response);
+      await streamEvents(request.body || {}, response, request.authCredential);
       recordSuccessfulQuery(request, authStore);
     } catch (error) {
       if (response.headersSent) {
@@ -1740,9 +1778,9 @@ function createApi(db, authStore) {
     }
   });
 
-  app.post("/api/events/summary", (request, response, next) => {
+  app.post("/api/events/summary", oneSearchPerVoucher, (request, response, next) => {
     try {
-      const result = queryEvents(request.body || {});
+      const result = queryEvents(request.body || {}, request.authCredential);
       recordSuccessfulQuery(request, authStore);
       response.json({
         count: result.events.length,
@@ -1755,9 +1793,9 @@ function createApi(db, authStore) {
     }
   });
 
-  app.post("/api/events/summary/stream", async (request, response, next) => {
+  app.post("/api/events/summary/stream", oneSearchPerVoucher, async (request, response, next) => {
     try {
-      await streamEventSummary(request.body || {}, response);
+      await streamEventSummary(request.body || {}, response, request.authCredential);
       recordSuccessfulQuery(request, authStore);
     } catch (error) {
       if (response.headersSent) {
@@ -1769,7 +1807,7 @@ function createApi(db, authStore) {
     }
   });
 
-  app.get("/api/events", (request, response, next) => {
+  app.get("/api/events", oneSearchPerVoucher, (request, response, next) => {
     try {
       const payload = {
         start: request.query.start,
@@ -1780,7 +1818,7 @@ function createApi(db, authStore) {
           .filter(Boolean)
           .map((value) => Number(value)),
       };
-      const result = queryEvents(payload);
+      const result = queryEvents(payload, request.authCredential);
       recordSuccessfulQuery(request, authStore);
       response.json({
         count: result.events.length,
